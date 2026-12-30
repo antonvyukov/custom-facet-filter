@@ -174,6 +174,7 @@ class CFF_Settings {
             'source'      => $source,
             'ui_type'     => $ui_type,
             'operator'    => $operator,
+            'all_label'   => sanitize_text_field($data['all_label'] ?? '') ?: 'Все',
             'values'      => is_array($data['values'] ?? null) ? array_map('sanitize_text_field', $data['values']) : [],
             'sort_options' => $sort_options,
             'created_at'  => $data['created_at'] ?? current_time('mysql'),
@@ -185,6 +186,7 @@ class CFF_Settings {
 
         update_option(self::OPTION_KEY, $facets);
         delete_transient('cff_smart_counts_cache');
+        $this->bump_cache();
 
         return true;
     }
@@ -203,6 +205,7 @@ class CFF_Settings {
             $wpdb->delete($table, ['facet_name' => $slug], ['%s']);
 
             delete_transient('cff_smart_counts_cache');
+            $this->bump_cache();
             return true;
         }
         return false;
@@ -218,54 +221,64 @@ class CFF_Settings {
         foreach ($taxonomies as $slug => $tax) {
             $tax_options[] = [
                 'id'    => 'tax:' . $slug,
-                'label' => sprintf(__('Taxonomy: %s (%s)', 'custom-facet-filter'), $tax->labels->name ?: $tax->label, $slug),
+                'label' => sprintf(__('%s (%s)', 'custom-facet-filter'), $tax->labels->name ?: $tax->label, $slug),
                 'type'  => 'taxonomy',
                 'name'  => $slug,
             ];
         }
 
-        $meta_suggestions = [
-            '_thumbnail_id'              => __('WordPress: Featured image (_thumbnail_id)', 'custom-facet-filter'),
-            '_wp_page_template'          => __('WordPress: Page template (_wp_page_template)', 'custom-facet-filter'),
-            '_wp_attachment_image_alt'   => __('WordPress: Image alt text (_wp_attachment_image_alt)', 'custom-facet-filter'),
-            '_price'                     => __('WooCommerce: Price (_price)', 'custom-facet-filter'),
-            '_regular_price'             => __('WooCommerce: Regular price (_regular_price)', 'custom-facet-filter'),
-            '_sale_price'                => __('WooCommerce: Sale price (_sale_price)', 'custom-facet-filter'),
-            '_sku'                       => __('WooCommerce: SKU (_sku)', 'custom-facet-filter'),
-            '_stock'                     => __('WooCommerce: Stock (_stock)', 'custom-facet-filter'),
-            '_stock_status'              => __('WooCommerce: Stock status (_stock_status)', 'custom-facet-filter'),
-            'price'                      => __('ACF / Custom field: price', 'custom-facet-filter'),
-            'brand'                      => __('Custom field: brand', 'custom-facet-filter'),
-            'rating'                     => __('Custom field: rating', 'custom-facet-filter'),
-            'color'                      => __('Custom field: color', 'custom-facet-filter'),
-            'size'                       => __('Custom field: size', 'custom-facet-filter'),
-            'in_stock'                   => __('Custom field: in_stock', 'custom-facet-filter'),
-        ];
-
-        $meta_options = [];
-        foreach ($meta_suggestions as $key => $title) {
-            $meta_options[] = [
-                'id'    => 'meta:' . $key,
-                'label' => $title,
-                'type'  => 'meta',
-                'name'  => $key,
-            ];
-        }
-
         return [
             'taxonomies' => $tax_options,
-            'meta'       => $meta_options,
+            'meta'       => [],
         ];
     }
 
-    public function search_meta_keys(string $search): array {
-        global $wpdb;
+    public function get_acf_field_groups(): array {
+        if (!function_exists('acf_get_field_groups') || !function_exists('acf_get_fields')) {
+            return [];
+        }
 
-        $like = '%' . $wpdb->esc_like($search) . '%';
-        return $wpdb->get_col($wpdb->prepare(
-            "SELECT meta_key FROM {$wpdb->postmeta} WHERE meta_key LIKE %s GROUP BY meta_key ORDER BY COUNT(*) DESC, meta_key ASC LIMIT 50",
-            $like
-        ));
+        $groups = [];
+        foreach (acf_get_field_groups() as $field_group) {
+            $fields = acf_get_fields($field_group);
+            if (!is_array($fields)) continue;
+
+            $group_fields = [];
+            foreach ($fields as $field) {
+                if (!is_array($field) || in_array($field['type'] ?? '', ['group', 'repeater', 'flexible_content', 'clone', 'tab', 'accordion', 'message'], true)) continue;
+                if (!empty($field['sub_fields']) || !empty($field['layouts'])) continue;
+                $name = sanitize_text_field($field['name'] ?? '');
+                if ($name === '') continue;
+                $group_fields[] = [
+                    'name' => $name,
+                    'label' => sanitize_text_field($field['label'] ?? $name),
+                ];
+            }
+
+            if ($group_fields) {
+                $groups[] = [
+                    'label' => sanitize_text_field($field_group['title'] ?? __('Без названия', 'custom-facet-filter')),
+                    'fields' => $group_fields,
+                ];
+            }
+        }
+
+        return $groups;
+    }
+
+    public function get_woocommerce_fields(): array {
+        return [
+            ['name' => '_price', 'label' => __('Цена', 'custom-facet-filter')],
+            ['name' => '_regular_price', 'label' => __('Обычная цена', 'custom-facet-filter')],
+            ['name' => '_sale_price', 'label' => __('Цена со скидкой', 'custom-facet-filter')],
+            ['name' => '_stock_status', 'label' => __('Наличие', 'custom-facet-filter')],
+            ['name' => '_stock', 'label' => __('Количество на складе', 'custom-facet-filter')],
+            ['name' => '_sku', 'label' => __('Артикул (SKU)', 'custom-facet-filter')],
+            ['name' => '_weight', 'label' => __('Вес', 'custom-facet-filter')],
+            ['name' => '_length', 'label' => __('Длина', 'custom-facet-filter')],
+            ['name' => '_width', 'label' => __('Ширина', 'custom-facet-filter')],
+            ['name' => '_height', 'label' => __('Высота', 'custom-facet-filter')],
+        ];
     }
 
     private function is_numeric_meta_key(string $meta_key): bool {
@@ -296,6 +309,17 @@ class CFF_Settings {
             }
         }
 
+        if (str_starts_with($source, 'meta:')) {
+            $meta_key = substr($source, 5);
+            foreach ($this->get_acf_field_groups() as $group) {
+                foreach ($group['fields'] as $field) {
+                    if ($field['name'] === $meta_key) {
+                        return sprintf('%s — %s (%s)', $group['label'], $field['label'], $meta_key);
+                    }
+                }
+            }
+        }
+
         return str_starts_with($source, 'meta:')
             ? 'Custom field: ' . substr($source, 5)
             : $source;
@@ -306,5 +330,67 @@ class CFF_Settings {
      */
     public function init_defaults(): void {
         add_option(self::OPTION_KEY, []);
+    }
+
+    public function get_cache_generation(): int {
+        return max(1, (int) get_option('cff_cache_generation', 1));
+    }
+
+    public function bump_cache(): void {
+        update_option('cff_cache_generation', $this->get_cache_generation() + 1, false);
+    }
+
+    /**
+     * Normalize a facet payload for REST, abilities, and admin clients.
+     *
+     * @param array<string, mixed> $facet Stored facet.
+     * @return array<string, mixed>
+     */
+    public function export_facet(array $facet): array {
+        $slug = sanitize_key($facet['slug'] ?? '');
+
+        return [
+            'label'        => (string) ($facet['label'] ?? ''),
+            'slug'         => $slug,
+            'source'       => (string) ($facet['source'] ?? ''),
+            'source_label' => $this->get_source_label((string) ($facet['source'] ?? '')),
+            'ui_type'      => (string) ($facet['ui_type'] ?? 'checkbox'),
+            'operator'     => (string) ($facet['operator'] ?? 'or'),
+            'all_label'    => !empty($facet['all_label']) ? (string) $facet['all_label'] : 'Все',
+            'values'       => is_array($facet['values'] ?? null) ? array_values($facet['values']) : [],
+            'sort_options' => (($facet['ui_type'] ?? '') === 'sort') ? $this->get_sort_options($facet) : [],
+            'url_param'    => '_' . strtolower(str_replace('-', '_', $slug)),
+            'created_at'   => (string) ($facet['created_at'] ?? ''),
+            'updated_at'   => (string) ($facet['updated_at'] ?? ''),
+        ];
+    }
+
+    /**
+     * Create or update a facet, keeping omitted fields on update.
+     *
+     * @param array<string, mixed> $data Incoming facet fields.
+     * @return array<string, mixed>|WP_Error
+     */
+    public function upsert_facet(array $data) {
+        $slug = sanitize_key($data['slug'] ?? '');
+        $existing = $slug !== '' ? $this->get_facet($slug) : null;
+
+        if ($existing) {
+            $data = array_merge($existing, $data);
+            $data['created_at'] = $existing['created_at'] ?? current_time('mysql');
+        }
+
+        $saved = $this->save_facet($data);
+        if (is_wp_error($saved)) {
+            return $saved;
+        }
+
+        $slug = sanitize_key($data['slug'] ?? '') ?: sanitize_title((string) ($data['label'] ?? ''));
+        $facet = $this->get_facet($slug);
+        if (!$facet) {
+            return new WP_Error('facet_not_saved', __('Не удалось сохранить фасет.', 'custom-facet-filter'), ['status' => 500]);
+        }
+
+        return $this->export_facet($facet);
     }
 }

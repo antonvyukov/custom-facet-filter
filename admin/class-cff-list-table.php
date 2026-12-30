@@ -11,8 +11,9 @@ if (!class_exists('WP_List_Table')) {
 class CFF_List_Table extends WP_List_Table {
 
     private array $facets_data = [];
+    private array $indexed_post_counts = [];
 
-    public function __construct(array $facets) {
+    public function __construct(array $facets, array $indexed_post_counts = []) {
         parent::__construct([
             'singular' => 'facet',
             'plural'   => 'facets',
@@ -20,6 +21,7 @@ class CFF_List_Table extends WP_List_Table {
         ]);
 
         $this->facets_data = $facets;
+        $this->indexed_post_counts = $indexed_post_counts;
     }
 
     public function get_columns(): array {
@@ -28,6 +30,7 @@ class CFF_List_Table extends WP_List_Table {
             'label'    => __('Название (Ярлык)', 'custom-facet-filter'),
             'slug'     => __('Уникальный ключ (Slug)', 'custom-facet-filter'),
             'source'   => __('Источник данных', 'custom-facet-filter'),
+            'indexed_posts' => __('Записей в индексе', 'custom-facet-filter'),
             'ui_type'  => __('Тип элемента', 'custom-facet-filter'),
             'operator' => __('Внутренний оператор', 'custom-facet-filter'),
             'actions'  => __('Действия', 'custom-facet-filter'),
@@ -91,6 +94,10 @@ class CFF_List_Table extends WP_List_Table {
             'sort'     => __('Сортировка', 'custom-facet-filter'),
         ];
         return esc_html($types[$item['ui_type']] ?? $item['ui_type']);
+    }
+
+    protected function column_indexed_posts($item): string {
+        return number_format_i18n((int) ($this->indexed_post_counts[$item['slug']] ?? 0));
     }
 
     protected function column_operator($item): string {

@@ -19,7 +19,6 @@ class CFF_Admin {
         add_action('admin_menu', [$this, 'register_admin_menu']);
         add_action('admin_enqueue_scripts', [$this, 'enqueue_assets']);
         add_action('admin_init', [$this, 'handle_form_actions']);
-        add_action('wp_ajax_cff_search_meta_keys', [$this, 'ajax_search_meta_keys']);
     }
 
     public function register_admin_menu(): void {
@@ -35,17 +34,17 @@ class CFF_Admin {
     public function enqueue_assets(string $hook): void {
         if ($hook !== $this->hook_suffix) return;
 
-        wp_enqueue_style('cff-admin-css', CFF_PLUGIN_URL . 'admin/assets/cff-admin.css', [], CFF_VERSION);
-        wp_enqueue_script('cff-admin-js', CFF_PLUGIN_URL . 'admin/assets/cff-admin.js', ['jquery'], CFF_VERSION, true);
+        wp_enqueue_style('cff-admin-css', CFF_PLUGIN_URL . 'admin/assets/cff-admin.css', [], (string) filemtime(CFF_PLUGIN_DIR . 'admin/assets/cff-admin.css'));
+        wp_enqueue_script('cff-admin-js', CFF_PLUGIN_URL . 'admin/assets/cff-admin.js', ['jquery'], (string) filemtime(CFF_PLUGIN_DIR . 'admin/assets/cff-admin.js'), true);
         wp_enqueue_script('cff-docs-highlight', CFF_PLUGIN_URL . 'admin/assets/cff-docs-highlight.js', [], CFF_VERSION, true);
 
         wp_localize_script('cff-admin-js', 'cffAdmin', [
             'ajaxUrl' => admin_url('admin-ajax.php'),
             'nonce'   => wp_create_nonce('cff_admin_nonce'),
-            'sourceNonce' => wp_create_nonce('cff_source_search_nonce'),
             'sources' => [
                 'taxonomies' => $this->settings->get_available_sources()['taxonomies'],
-                'popularMeta' => $this->settings->get_available_sources()['meta'],
+                'acfFields' => $this->settings->get_acf_field_groups(),
+                'woocommerceFields' => $this->settings->get_woocommerce_fields(),
             ],
             'i18n'    => [
                 'reindexing' => __('Идет переиндексация...', 'custom-facet-filter'),
@@ -54,20 +53,6 @@ class CFF_Admin {
                 'confirm'    => __('Переиндексировать всю базу записей?', 'custom-facet-filter'),
             ],
         ]);
-    }
-
-    public function ajax_search_meta_keys(): void {
-        check_ajax_referer('cff_source_search_nonce', 'nonce');
-        if (!current_user_can('manage_options')) {
-            wp_send_json_error(['message' => __('Unauthorized permission.', 'custom-facet-filter')], 403);
-        }
-
-        $search = sanitize_text_field(wp_unslash($_GET['term'] ?? ''));
-        if (mb_strlen($search) < 2) {
-            wp_send_json_success([]);
-        }
-
-        wp_send_json_success($this->settings->search_meta_keys($search));
     }
 
     public function handle_form_actions(): void {
@@ -86,6 +71,7 @@ class CFF_Admin {
                 'source'   => sanitize_text_field(wp_unslash($_POST['source'] ?? '')),
                 'ui_type'  => sanitize_text_field($_POST['ui_type'] ?? 'checkbox'),
                 'operator' => sanitize_text_field($_POST['operator'] ?? 'or'),
+                'all_label' => sanitize_text_field(wp_unslash($_POST['all_label'] ?? 'Все')),
                 'values'   => array_map('sanitize_text_field', (array) ($_POST['values'] ?? [])),
                 'sort_options' => $this->sanitize_sort_options($_POST['sort_options'] ?? []),
             ]);
@@ -178,7 +164,7 @@ class CFF_Admin {
             require_once CFF_PLUGIN_DIR . 'admin/views/view-integration-docs.php';
         } else {
             $facets = $this->settings->get_facets();
-            $list_table = new CFF_List_Table($facets);
+            $list_table = new CFF_List_Table($facets, cff()->db->get_facet_post_counts());
             $list_table->prepare_items();
 
             require_once CFF_PLUGIN_DIR . 'admin/views/view-facet-list.php';

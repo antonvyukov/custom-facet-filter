@@ -39,6 +39,10 @@ $db_stats = cff()->db->get_stats();
             <code>POST /wp-json/custom-facets/v1/filter</code>
         </div>
         <div class="cff-status-item">
+            <strong><?php _e('Настройка и MCP:', 'custom-facet-filter'); ?></strong>
+            <code>GET /wp-json/custom-facets/v1/markup</code>
+        </div>
+        <div class="cff-status-item">
             <strong><?php _e('Таблица индекса:', 'custom-facet-filter'); ?></strong>
             <code><?php echo esc_html(cff()->db->get_table_name()); ?></code>
         </div>

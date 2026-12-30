@@ -107,4 +107,23 @@ class CFF_DB {
             'total_posts' => $total_posts,
         ];
     }
+
+    /**
+     * Get the number of distinct indexed posts for each facet.
+     */
+    public function get_facet_post_counts(): array {
+        global $wpdb;
+
+        $rows = $wpdb->get_results(
+            "SELECT facet_name, COUNT(DISTINCT post_id) AS post_count FROM {$this->table_name} GROUP BY facet_name",
+            ARRAY_A
+        );
+
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[sanitize_key($row['facet_name'])] = (int) $row['post_count'];
+        }
+
+        return $counts;
+    }
 }

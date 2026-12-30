@@ -126,8 +126,15 @@ class CFF_REST_API {
         if ($page_url === '') $page_url = home_url('/');
         $page_url = wp_validate_redirect($page_url, home_url('/'));
         if (wp_parse_url($page_url, PHP_URL_HOST) !== wp_parse_url(home_url('/'), PHP_URL_HOST)) $page_url = home_url('/');
-        $base = add_query_arg('_cff', $filters, $page_url);
-        $base = add_query_arg('_cff_page', 999999999, $base);
+        $existing_args = [];
+        wp_parse_str((string) wp_parse_url($page_url, PHP_URL_QUERY), $existing_args);
+        $remove_args = ['_paged'];
+        foreach (array_keys($existing_args) as $key) {
+            if (str_starts_with($key, '_') && in_array(substr($key, 1), array_map([$this, 'facet_url_name'], array_keys($this->settings->get_facets())), true)) $remove_args[] = $key;
+        }
+        $base = remove_query_arg($remove_args, $page_url);
+        $base = add_query_arg($this->compact_filter_query_args($filters), $base);
+        $base = add_query_arg('_paged', 999999999, $base);
         $links = paginate_links([
             'base' => str_replace('999999999', '%#%', esc_url($base)),
             'format' => '',
@@ -140,8 +147,50 @@ class CFF_REST_API {
         return '<nav data-cff-pagination aria-label="' . esc_attr__('Страницы результатов', 'custom-facet-filter') . '">' . $links . '</nav>';
     }
 
+    /**
+     * Convert filter state into FacetWP-style query variables.
+     */
+    private function compact_filter_query_args(array $filters): array {
+        $args = [];
+        foreach ($this->sanitize_active_filters($filters) as $slug => $values) {
+            if (is_array($values) && (isset($values['min']) || isset($values['max']))) {
+                $args['_' . $this->facet_url_name($slug)] = ($values['min'] ?? '') . ',' . ($values['max'] ?? '');
+                continue;
+            }
+            $args['_' . $this->facet_url_name($slug)] = implode(',', array_map([$this, 'facetwp_url_value'], (array) $values));
+        }
+        return $args;
+    }
+
+    private function facetwp_url_value(string $value): string {
+        // Values already encoded as FacetWP MD5s must survive pagination URL
+        // generation unchanged; otherwise a hash is hashed for a second time.
+        if (preg_match('/^[a-f0-9]{32}$/i', $value)) return $value;
+        return preg_match('/^[a-z0-9_-]+$/i', $value) ? $value : md5($value);
+    }
+
+    private function facet_url_name(string $slug): string {
+        return strtolower(str_replace('-', '_', $slug));
+    }
+
     public function request_filters(): array {
-        return $this->sanitize_active_filters(wp_unslash($_GET['_cff'] ?? []));
+        $filters = [];
+        $query = wp_unslash($_GET);
+        foreach ($this->settings->get_facets() as $slug => $facet) {
+            $key = '_' . $this->facet_url_name($slug);
+            if (!isset($query[$key]) || !is_scalar($query[$key])) continue;
+            $value = (string) $query[$key];
+            if (($facet['ui_type'] ?? '') === 'slider') {
+                [$min, $max] = array_pad(explode(',', $value, 2), 2, '');
+                $filters[$slug] = [
+                    'min' => $min !== '' && is_numeric($min) ? (float) $min : null,
+                    'max' => $max !== '' && is_numeric($max) ? (float) $max : null,
+                ];
+            } else {
+                $filters[$slug] = $value === '' ? [] : explode(',', sanitize_text_field($value));
+            }
+        }
+        return $this->sanitize_active_filters($filters);
     }
 
     public function sanitize_post_type($value) {
@@ -170,16 +219,51 @@ class CFF_REST_API {
                         'max' => isset($values['max']) && is_numeric($values['max']) ? (float) $values['max'] : null,
                     ];
                 } else {
-                    $clean[$facet_key] = array_values(array_filter(array_map('sanitize_text_field', $values), function($v) {
+                    $clean[$facet_key] = array_values(array_filter(array_map(function($value) use ($facet_key) {
+                        $value = sanitize_text_field($value);
+                        return preg_match('/^[a-f0-9]{32}$/i', $value) ? $this->resolve_facetwp_hash($facet_key, $value) : $value;
+                    }, $values), function($v) {
                         return $v !== '';
                     }));
                 }
             } elseif (is_scalar($values) && (string) $values !== '') {
-                $clean[$facet_key] = [sanitize_text_field((string) $values)];
+                $value = sanitize_text_field((string) $values);
+                $clean[$facet_key] = [preg_match('/^[a-f0-9]{32}$/i', $value) ? $this->resolve_facetwp_hash($facet_key, $value) : $value];
             }
         }
 
         return $clean;
+    }
+
+    private function resolve_facetwp_hash(string $facet_slug, string $hash): string {
+        $facet = $this->settings->get_facet($facet_slug);
+        if (($facet['ui_type'] ?? '') === 'sort') {
+            foreach ($this->settings->get_sort_options($facet) as $option) {
+                $value = $option['field'] . '|' . $option['direction'];
+                if (hash_equals(md5($value), strtolower($hash))) return $value;
+            }
+        }
+
+        global $wpdb;
+        $table = $this->db->get_table_name();
+        $value = $wpdb->get_var($wpdb->prepare(
+            "SELECT facet_value FROM {$table} WHERE facet_name = %s AND MD5(facet_value) = %s LIMIT 1",
+            $facet_slug,
+            strtolower($hash)
+        ));
+        return $value !== null ? (string) $value : $hash;
+    }
+
+    public function ensure_facet(array $data): bool {
+        $slug = sanitize_key($data['slug'] ?? '');
+        if ($slug === '') return false;
+        $facets = $this->settings->get_facets();
+        if (isset($facets[$slug])) return false;
+        return $this->settings->save_facet($data) === true;
+    }
+
+    public function compact_filter_args(array $filters): array {
+        return $this->compact_filter_query_args($filters);
     }
 
     public function handle_filter_request(WP_REST_Request $request): WP_REST_Response {
@@ -197,6 +281,7 @@ class CFF_REST_API {
 
         try {
             $result = $this->get_filter_results($active_filters, $post_type, $page, $per_page);
+            $result['data']['active_filters'] = $active_filters;
             return new WP_REST_Response($result, 200);
 
         } catch (Throwable $e) {
@@ -227,6 +312,7 @@ class CFF_REST_API {
             $page,
             $per_page,
             $this->settings->get_facets(),
+            $this->settings->get_cache_generation(),
         ]));
         $cached_response = get_transient($cache_key);
         if ($cached_response !== false && is_array($cached_response)) {
@@ -252,6 +338,7 @@ class CFF_REST_API {
                     'ui_type' => $facet['ui_type'] ?? 'checkbox',
                     'source' => $facet['source'] ?? '',
                     'operator' => $facet['operator'] ?? 'or',
+                    'all_label' => !empty($facet['all_label']) ? $facet['all_label'] : 'Все',
                     'values' => $facet['values'] ?? [],
                     'sort_options' => $this->settings->get_sort_options($facet),
                 ], $this->settings->get_facets()),
@@ -428,11 +515,11 @@ class CFF_REST_API {
             $theme_dir = realpath(get_stylesheet_directory());
             $relative_path = trim(wp_normalize_path($template));
             if (!$theme_dir || $relative_path === '' || str_starts_with($relative_path, '/') || preg_match('/^[a-zA-Z]:\//', $relative_path) || preg_match('/(^|\/)\.\.(\/|$)/', $relative_path)) {
-                throw new InvalidArgumentException(__('В атрибуте data-cff-template укажите относительный путь к PHP-шаблону внутри активной темы.', 'custom-facet-filter'));
+                throw new InvalidArgumentException(__('В значении data-cff-results укажите относительный путь к PHP-шаблону внутри активной темы.', 'custom-facet-filter'));
             }
             $file = realpath($theme_dir . DIRECTORY_SEPARATOR . $relative_path);
             if (!$file || !str_starts_with($file, $theme_dir . DIRECTORY_SEPARATOR) || !is_file($file) || strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'php') {
-                throw new InvalidArgumentException(__('PHP-шаблон из data-cff-template должен находиться внутри активной темы и иметь расширение .php.', 'custom-facet-filter'));
+                throw new InvalidArgumentException(__('PHP-шаблон из data-cff-results должен находиться внутри активной темы и иметь расширение .php.', 'custom-facet-filter'));
             }
 
             $post_type = is_array($post_type) ? reset($post_type) : $post_type;

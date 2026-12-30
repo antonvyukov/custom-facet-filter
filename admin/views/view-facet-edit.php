@@ -7,8 +7,11 @@ $title  = $is_new ? __('Добавить новый фасет', 'custom-facet-f
 $label    = $facet['label'] ?? '';
 $slug     = $facet['slug'] ?? '';
 $source   = $facet['source'] ?? '';
+$source_type = str_starts_with($source, 'tax:') ? 'taxonomy' : 'meta';
 $ui_type  = $facet['ui_type'] ?? 'checkbox';
 $operator = $facet['operator'] ?? 'or';
+$all_label = $facet['all_label'] ?? '';
+$all_label = $all_label !== '' ? $all_label : 'Все';
 
 $error_msg = isset($_GET['error_msg']) ? urldecode(sanitize_text_field($_GET['error_msg'])) : '';
 $is_sort = $ui_type === 'sort';
@@ -17,7 +20,8 @@ $sort_options = $is_sort ? $this->settings->get_sort_options($facet ?? []) : [];
 <div class="wrap cff-wrap">
     <h1><?php echo esc_html($title); ?></h1>
     <a href="<?php echo esc_url(admin_url('admin.php?page=custom-facets')); ?>" class="page-title-action cff-back-link">
-        &larr; <?php _e('Вернуться к списку', 'custom-facet-filter'); ?>
+        <span class="cff-back-arrow" aria-hidden="true">&larr;</span>
+        <?php _e('Вернуться к списку', 'custom-facet-filter'); ?>
     </a>
 
     <hr class="wp-header-end">
@@ -54,29 +58,11 @@ $sort_options = $is_sort ? $this->settings->get_sort_options($facet ?? []) : [];
                         <input name="slug" type="text" id="cff_slug" value="<?php echo esc_attr($slug); ?>" class="regular-text" required <?php echo (!$is_new) ? 'readonly' : ''; ?> placeholder="<?php esc_attr_e('color, product_cat, price', 'custom-facet-filter'); ?>" />
                         <p class="description">
                             <?php _e('Уникальный идентификатор фасета. Используется в REST API запросах (active_filters[slug]). Допустимы строчные латинские буквы, цифры и дефис.', 'custom-facet-filter'); ?>
-                            <?php if ($is_new) : ?>
-                                <span class="cff-auto-slug-hint" id="cff-slug-auto-indicator">(генерируется автоматически из заголовка)</span>
-                            <?php endif; ?>
                         </p>
                     </td>
                 </tr>
 
-                <!-- 3. Source -->
-                <tr id="cff_source_row" <?php echo $is_sort ? 'style="display:none"' : ''; ?>>
-                    <th scope="row">
-                        <label for="cff_source"><?php _e('Источник данных (Source)', 'custom-facet-filter'); ?></label>
-                    </th>
-                    <td>
-                        <input type="hidden" name="source" id="cff_source" value="<?php echo esc_attr($source); ?>" />
-                        <div class="cff-source-picker">
-                            <input type="search" id="cff_source_search" class="regular-text" value="<?php echo esc_attr($this->settings->get_source_label($source)); ?>" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cff_source_results" placeholder="<?php esc_attr_e('Начните вводить название или ключ метаполя…', 'custom-facet-filter'); ?>" />
-                            <div id="cff_source_results" class="cff-source-results" role="listbox" hidden></div>
-                        </div>
-                        <p class="description"><?php _e('Укажите источник данных для этого фасета.', 'custom-facet-filter'); ?></p>
-                    </td>
-                </tr>
-
-                <!-- 4. UI Type -->
+                <!-- 3. UI Type -->
                 <tr>
                     <th scope="row">
                         <label for="cff_ui_type"><?php _e('Тип элемента (UI Type)', 'custom-facet-filter'); ?></label>
@@ -93,6 +79,25 @@ $sort_options = $is_sort ? $this->settings->get_sort_options($facet ?? []) : [];
                     </td>
                 </tr>
 
+                <!-- 4. Source -->
+                <tr id="cff_source_row" <?php echo $is_sort ? 'style="display:none"' : ''; ?>>
+                    <th scope="row">
+                        <label for="cff_source_search"><?php _e('Источник данных (Source)', 'custom-facet-filter'); ?></label>
+                    </th>
+                    <td>
+                        <select id="cff_source_type" class="regular-text">
+                            <option value="taxonomy" <?php selected($source_type, 'taxonomy'); ?>><?php esc_html_e('Таксономия', 'custom-facet-filter'); ?></option>
+                            <option value="meta" <?php selected($source_type, 'meta'); ?>><?php esc_html_e('Произвольное поле', 'custom-facet-filter'); ?></option>
+                        </select>
+                        <input type="hidden" name="source" id="cff_source" value="<?php echo esc_attr($source); ?>" />
+                        <div class="cff-source-picker">
+                            <input type="search" id="cff_source_search" class="regular-text" value="<?php echo esc_attr($source_type === 'meta' ? $source_value : $this->settings->get_source_label($source)); ?>" autocomplete="off" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="cff_source_results" placeholder="<?php esc_attr_e('Выберите из подсказок или введите ключ поля…', 'custom-facet-filter'); ?>" />
+                            <div id="cff_source_results" class="cff-source-results" role="listbox" hidden></div>
+                        </div>
+                        <p class="description"><?php _e('Выберите таксономию или укажите произвольное поле. Для произвольного поля можно выбрать поле верхнего уровня из групп ACF или ввести его meta key вручную. Группы, повторители и их вложенные поля не предлагаются.', 'custom-facet-filter'); ?></p>
+                    </td>
+                </tr>
+
                 <!-- 5. Operator -->
                 <tr id="cff_operator_row">
                     <th scope="row">
@@ -106,6 +111,13 @@ $sort_options = $is_sort ? $this->settings->get_sort_options($facet ?? []) : [];
                         <p class="description" id="cff-operator-desc">
                             <?php _e('Активен только для чекбоксов. Для остальных типов используется одно выбранное значение.', 'custom-facet-filter'); ?>
                         </p>
+                    </td>
+                </tr>
+                <tr id="cff_all_label_row" <?php echo in_array($ui_type, ['radio', 'select'], true) ? '' : 'style="display:none"'; ?>>
+                    <th scope="row"><label for="cff_all_label"><?php esc_html_e('Подпись пустого значения (All label)', 'custom-facet-filter'); ?></label></th>
+                    <td>
+                        <input name="all_label" type="text" id="cff_all_label" class="regular-text" value="<?php echo esc_attr($all_label); ?>" />
+                        <p class="description"><?php esc_html_e('Текст первого пункта для варианта без выбора.', 'custom-facet-filter'); ?></p>
                     </td>
                 </tr>
                 <tr id="cff_sort_options_row" <?php echo $is_sort ? '' : 'style="display:none"'; ?>>

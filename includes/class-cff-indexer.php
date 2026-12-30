@@ -139,36 +139,69 @@ class CFF_Indexer {
         $limit  = isset($_POST['limit']) ? absint($_POST['limit']) : 50;
 
         if ($step === 'init') {
-            $this->db->truncate_index();
-
-            $post_types = get_post_types(['public' => true]);
-            unset($post_types['attachment']);
-
-            global $wpdb;
-            $types_in = "'" . implode("','", array_map('esc_sql', $post_types)) . "'";
-            $total_posts = (int) $wpdb->get_var(
-                "SELECT COUNT(ID) FROM {$wpdb->posts} WHERE post_status = 'publish' AND post_type IN ({$types_in})"
-            );
-
-            wp_send_json_success([
-                'status'      => 'initialized',
-                'total_posts' => $total_posts,
-                'offset'      => 0,
-            ]);
+            wp_send_json_success($this->reindex_init());
         }
 
+        wp_send_json_success($this->reindex_batch($offset, $limit));
+    }
+
+    /**
+     * Public post types that participate in the facet index.
+     *
+     * @return string[]
+     */
+    public function get_indexable_post_types(): array {
         $post_types = get_post_types(['public' => true]);
         unset($post_types['attachment']);
+        return array_values($post_types);
+    }
 
-        $posts = get_posts([
-            'post_type'      => array_values($post_types),
+    public function count_indexable_posts(): int {
+        $post_types = $this->get_indexable_post_types();
+        if (!$post_types) {
+            return 0;
+        }
+
+        global $wpdb;
+        $placeholders = implode(', ', array_fill(0, count($post_types), '%s'));
+        return (int) $wpdb->get_var($wpdb->prepare(
+            "SELECT COUNT(ID) FROM {$wpdb->posts} WHERE post_status = %s AND post_type IN ({$placeholders})",
+            'publish',
+            ...$post_types
+        ));
+    }
+
+    /**
+     * Clear the index and report how many published posts will be processed.
+     */
+    public function reindex_init(): array {
+        $this->db->truncate_index();
+        $this->settings->bump_cache();
+
+        return [
+            'status'      => 'initialized',
+            'total_posts' => $this->count_indexable_posts(),
+            'offset'      => 0,
+        ];
+    }
+
+    /**
+     * Index the next batch of published posts.
+     */
+    public function reindex_batch(int $offset = 0, int $limit = 50): array {
+        $offset = max(0, $offset);
+        $limit  = min(200, max(1, $limit));
+        $post_types = $this->get_indexable_post_types();
+
+        $posts = $post_types ? get_posts([
+            'post_type'      => $post_types,
             'post_status'    => 'publish',
             'posts_per_page' => $limit,
             'offset'         => $offset,
             'fields'         => 'ids',
             'orderby'        => 'ID',
             'order'          => 'ASC',
-        ]);
+        ]) : [];
 
         $processed_count = 0;
         foreach ($posts as $post_id) {
@@ -179,11 +212,58 @@ class CFF_Indexer {
         $next_offset = $offset + $processed_count;
         $is_finished = count($posts) < $limit;
 
-        wp_send_json_success([
+        if ($is_finished) {
+            $this->settings->bump_cache();
+        }
+
+        return [
             'status'      => $is_finished ? 'completed' : 'processing',
             'processed'   => $processed_count,
             'next_offset' => $next_offset,
             'is_finished' => $is_finished,
-        ]);
+            'stats'       => $this->db->get_stats(),
+        ];
+    }
+
+    /**
+     * Reindex posts for REST and MCP clients.
+     *
+     * When complete is true, batches continue until the catalog is finished
+     * or the time budget is exhausted. The client can resume from next_offset.
+     *
+     * @param array<string, mixed> $args Reindex options.
+     * @return array<string, mixed>
+     */
+    public function reindex(array $args = []): array {
+        $reset    = array_key_exists('reset', $args) ? (bool) $args['reset'] : true;
+        $complete = array_key_exists('complete', $args) ? (bool) $args['complete'] : true;
+        $offset   = isset($args['offset']) ? absint($args['offset']) : 0;
+        $limit    = isset($args['limit']) ? absint($args['limit']) : 50;
+        $budget   = isset($args['time_budget']) ? max(1, absint($args['time_budget'])) : 20;
+
+        $init = null;
+        if ($reset && $offset === 0) {
+            $init = $this->reindex_init();
+        }
+
+        $started = microtime(true);
+        $processed_total = 0;
+        $batch = $this->reindex_batch($offset, $limit);
+        $processed_total += (int) $batch['processed'];
+
+        while ($complete && empty($batch['is_finished']) && (microtime(true) - $started) < $budget) {
+            $batch = $this->reindex_batch((int) $batch['next_offset'], $limit);
+            $processed_total += (int) $batch['processed'];
+        }
+
+        return [
+            'status'       => !empty($batch['is_finished']) ? 'completed' : 'processing',
+            'initialized'  => $init,
+            'processed'    => $processed_total,
+            'next_offset'  => (int) $batch['next_offset'],
+            'is_finished'  => !empty($batch['is_finished']),
+            'total_posts'  => $init['total_posts'] ?? $this->count_indexable_posts(),
+            'stats'        => $this->db->get_stats(),
+        ];
     }
 }

@@ -73,6 +73,9 @@ class CFF_Products {
         wp_localize_script('cff-filter', 'cffFilter', [
             'filterUrl' => rest_url(CFF_REST_API::REST_NAMESPACE . CFF_REST_API::REST_ROUTE),
             'renderUrl' => rest_url(CFF_REST_API::REST_NAMESPACE . '/render'),
+            'facets' => array_map(static fn($slug) => strtolower(str_replace('-', '_', $slug)), array_keys(cff()->settings->get_facets())),
+            'rangeFacets' => array_map(static fn($slug) => strtolower(str_replace('-', '_', $slug)), array_keys(array_filter(cff()->settings->get_facets(), static fn($facet) => ($facet['ui_type'] ?? '') === 'slider'))),
+            'facetNames' => array_combine(array_keys(cff()->settings->get_facets()), array_map(static fn($slug) => strtolower(str_replace('-', '_', $slug)), array_keys(cff()->settings->get_facets()))),
         ]);
     }
 }

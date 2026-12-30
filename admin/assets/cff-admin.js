@@ -17,8 +17,6 @@
     function initSlugGenerator() {
         const $label = $('#cff_label');
         const $slug  = $('#cff_slug');
-        const $indicator = $('#cff-slug-auto-indicator');
-
         if (!$label.length || !$slug.length || $slug.prop('readonly')) {
             return;
         }
@@ -26,17 +24,7 @@
         let isManualEdit = false;
 
         $slug.on('input', function() {
-            if ($(this).val().trim() !== '') {
-                isManualEdit = true;
-                if ($indicator.length) {
-                    $indicator.text('(введено вручную)');
-                }
-            } else {
-                isManualEdit = false;
-                if ($indicator.length) {
-                    $indicator.text('(генерируется автоматически из заголовка)');
-                }
-            }
+            isManualEdit = $(this).val().trim() !== '';
         });
 
         $label.on('input', function() {
@@ -77,6 +65,7 @@
         const $operatorSelect = $('#cff_operator');
         const $sortOptionsRow = $('#cff_sort_options_row');
         const $sourceRow = $('#cff_source_row');
+        const $allLabelRow = $('#cff_all_label_row');
         const $repeater = $('#cff-sort-repeater');
 
         if (!$uiType.length || !$operatorRow.length) return;
@@ -127,6 +116,9 @@
             }
             $sortOptionsRow.toggle(val === 'sort');
             $sortOptionsRow.find(':input').prop('disabled', val !== 'sort');
+            const hasAllLabel = val === 'radio' || val === 'select';
+            $allLabelRow.toggle(hasAllLabel);
+            $allLabelRow.find(':input').prop('disabled', !hasAllLabel);
             $sourceRow.toggle(val !== 'sort');
             if (val === 'sort') {
                 $('#cff_source').val('sort:options');
@@ -153,62 +145,80 @@
         const $input = $('#cff_source_search');
         const $source = $('#cff_source');
         const $results = $('#cff_source_results');
-        if (!$input.length) return;
+        const $type = $('#cff_source_type');
+        if (!$input.length || !$type.length) return;
 
-        let timer;
-        let request;
-        const suggestions = [
-            ...cffAdmin.sources.taxonomies,
-            ...cffAdmin.sources.popularMeta
-        ];
-
-        function show(items, heading) {
+        function showTaxonomies(term = '') {
             $results.empty();
-            if (heading) $results.append($('<strong class="cff-source-heading"></strong>').text(heading));
-            items.forEach(function(item) {
-                $('<button type="button" class="cff-source-option" role="option"></button>')
-                    .text(item.label)
-                    .attr('data-source', item.id)
-                    .appendTo($results);
-            });
+            const items = cffAdmin.sources.taxonomies.filter(item =>
+                item.label.toLowerCase().includes(term.toLowerCase()) || item.id.toLowerCase().includes(term.toLowerCase())
+            );
+            items.forEach(item => $('<button type="button" class="cff-source-option" role="option"></button>')
+                .text(item.label).attr('data-source', item.id).appendTo($results));
             $results.prop('hidden', !items.length);
             $input.attr('aria-expanded', items.length ? 'true' : 'false');
         }
 
+        function showAcfFields(term = '') {
+            $results.empty();
+            let count = 0;
+            cffAdmin.sources.acfFields.forEach(group => {
+                const fields = group.fields.filter(field =>
+                    `${group.label} ${field.label} ${field.name}`.toLowerCase().includes(term.toLowerCase())
+                );
+                if (!fields.length) return;
+                $('<strong class="cff-source-heading"></strong>').text(group.label).appendTo($results);
+                fields.forEach(field => {
+                    $('<button type="button" class="cff-source-option" role="option"></button>')
+                        .text(`${field.label} (${field.name})`)
+                        .addClass('cff-source-option-nested')
+                        .attr('data-source', 'meta:' + field.name)
+                        .appendTo($results);
+                    count++;
+                });
+            });
+            const matchingWooFields = cffAdmin.sources.woocommerceFields.filter(field =>
+                `woocommerce ${field.label} ${field.name}`.toLowerCase().includes(term.toLowerCase())
+            );
+            if (matchingWooFields.length) {
+                $('<strong class="cff-source-heading"></strong>').text('WooCommerce').appendTo($results);
+                matchingWooFields.forEach(field => {
+                    $('<button type="button" class="cff-source-option cff-source-option-nested" role="option"></button>')
+                        .text(`${field.label} (${field.name})`)
+                        .attr('data-source', 'meta:' + field.name)
+                        .appendTo($results);
+                    count++;
+                });
+            }
+            $results.prop('hidden', !count);
+            $input.attr('aria-expanded', count ? 'true' : 'false');
+        }
+
         $input.on('focus', function() {
-            show(suggestions, 'Таксономии и популярные поля');
+            if ($type.val() === 'taxonomy') showTaxonomies(this.value);
+            else showAcfFields(this.value);
         }).on('input', function() {
             const term = this.value.trim();
-            $source.val('');
-            clearTimeout(timer);
-
-            const matching = suggestions.filter(item => item.label.toLowerCase().includes(term.toLowerCase()) || item.id.toLowerCase().includes(term.toLowerCase()));
-            if (term.length < 2) {
-                show(matching, 'Таксономии и популярные поля');
-                return;
+            if ($type.val() === 'meta') {
+                $source.val(term ? 'meta:' + term : '');
+                showAcfFields(term);
+            } else {
+                $source.val('');
+                showTaxonomies(term);
             }
-
-            show(matching, 'Таксономии и популярные поля');
-            timer = setTimeout(function() {
-                if (request) request.abort();
-                request = $.get(cffAdmin.ajaxUrl, {
-                    action: 'cff_search_meta_keys',
-                    nonce: cffAdmin.sourceNonce,
-                    term: term
-                }).done(function(response) {
-                    if (!response.success) return;
-                    const meta = response.data.map(key => ({id: 'meta:' + key, label: 'Custom field: ' + key}));
-                    const combined = [...matching, ...meta.filter(item => !matching.some(match => match.id === item.id))];
-                    show(combined, 'Найденные поля');
-                });
-            }, 180);
         });
 
         $results.on('click', '.cff-source-option', function() {
             $source.val(this.dataset.source);
-            $input.val($(this).text());
+            $input.val($type.val() === 'meta' ? this.dataset.source.substring(5) : $(this).text());
             $results.prop('hidden', true);
             $input.attr('aria-expanded', 'false');
+        });
+
+        $type.on('change', function() {
+            $input.val('');
+            $source.val('');
+            $results.prop('hidden', true);
         });
 
         $(document).on('click', function(event) {
@@ -219,16 +229,17 @@
         });
 
         $('#cff-facet-form').on('submit', function(event) {
-            if ($('#cff_ui_type').val() !== 'sort' && !$source.val()) {
+            if ($('#cff_ui_type').val() !== 'sort' && (!$source.val() || ($type.val() === 'meta' && $source.val() === 'meta:'))) {
                 event.preventDefault();
-                $input[0].setCustomValidity('Выберите источник данных из списка.');
+                $input[0].setCustomValidity('Укажите ключ произвольного поля или выберите поле из подсказок.');
                 $input[0].reportValidity();
             }
         });
         $input.on('input', function() { this.setCustomValidity(''); });
 
-        if ($source.val()) {
-            $input.val(suggestions.find(item => item.id === $source.val())?.label || $input.val());
+        if ($source.val().startsWith('meta:')) $input.val($source.val().substring(5));
+        if ($type.val() === 'taxonomy' && $source.val()) {
+            $input.val(cffAdmin.sources.taxonomies.find(item => item.id === $source.val())?.label || $source.val().substring(4));
         }
     }
 
